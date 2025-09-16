@@ -1,0 +1,139 @@
+# bot.py
+import os
+import logging
+import threading
+import time
+from flask import Flask, request, abort
+
+from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Dispatcher, CommandHandler, MessageHandler, Filters
+
+# --- CONFIG ---
+# Use environment variable TELEGRAM_TOKEN if set, otherwise use provided token
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "8160637748:AAH1ISSPlFntE5y9Qsof-nM1zMWlSq_bOUc")
+# Public URL where Render will expose your service. IMPORTANT: set this on Render as env var WEBHOOK_URL
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL")  # example: https://your-service.onrender.com
+# Channel links comma-separated (up to 5). Set env var CHANNEL_LINKS="https://t.me/chan1,https://t.me/chan2"
+CHANNEL_LINKS = os.environ.get("CHANNEL_LINKS", "")
+
+# Image URL and caption
+IMAGE_URL = "https://i.ibb.co/twJp0XpH/unknown.png"  # direct image link used by Telegram
+CAPTION_TEXT = (
+    "Welcome Get you 100rs code now 😇😋\n"
+    "Just join all channels And Get working code..!!\n"
+    "             💖Click and Join✨"
+)
+
+# Flask app
+app = Flask(__name__)
+
+# Set up bot and dispatcher
+bot = Bot(token=TELEGRAM_TOKEN)
+dispatcher = Dispatcher(bot, None, workers=4, use_context=True)
+
+# Logging
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+
+def build_join_keyboard():
+    """Builds an inline keyboard from CHANNEL_LINKS env var (up to 5)."""
+    links = [l.strip() for l in CHANNEL_LINKS.split(",") if l.strip()]
+    buttons = []
+    for i, link in enumerate(links[:5], start=1):
+        buttons.append([InlineKeyboardButton(text=f"Join Channel {i}", url=link)])
+    if not buttons:
+        # fallback example links (user should set CHANNEL_LINKS)
+        buttons = [
+            [InlineKeyboardButton(text="Join Channel 1", url="https://t.me/example")],
+            [InlineKeyboardButton(text="Join Channel 2", url="https://t.me/example2")],
+        ]
+    return InlineKeyboardMarkup(buttons)
+
+
+def delayed_edit_and_send(chat_id, message_id):
+    """Sleeps 2 seconds, edits message to 'Successful Get Data', then sends image+caption+keyboard."""
+    try:
+        time.sleep(2)
+        # edit the loading message
+        bot.edit_message_text(chat_id=chat_id, message_id=message_id, text="Successful Get Data")
+    except Exception as e:
+        logger.warning("Failed to edit message: %s", e)
+
+    try:
+        # send image with caption and join buttons
+        keyboard = build_join_keyboard()
+        bot.send_photo(chat_id=chat_id, photo=IMAGE_URL, caption=CAPTION_TEXT, reply_markup=keyboard)
+    except Exception as e:
+        logger.error("Failed to send photo: %s", e)
+
+
+def start(update, context):
+    """Handler for /start."""
+    try:
+        # Send initial "Loading Your Data..." message and then edit it after 2 seconds in a separate thread
+        sent = update.message.reply_text("Loading Your Data...")
+        chat_id = sent.chat_id
+        message_id = sent.message_id
+
+        # Start background thread so handler returns immediately
+        t = threading.Thread(target=delayed_edit_and_send, args=(chat_id, message_id))
+        t.daemon = True
+        t.start()
+    except Exception as e:
+        logger.error("Error in start handler: %s", e)
+
+
+# Register handlers
+dispatcher.add_handler(CommandHandler("start", start))
+
+# Optional: handle plain text with a default reply
+def echo(update, context):
+    update.message.reply_text("Send /start to get the welcome flow.")
+
+dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, echo))
+
+
+# Flask route to receive webhook updates
+@app.route("/webhook/{}".format(TELEGRAM_TOKEN), methods=["POST"])
+def webhook():
+    if request.method == "POST":
+        update = Update.de_json(request.get_json(force=True), bot)
+        dispatcher.process_update(update)
+        return "OK", 200
+    else:
+        abort(405)
+
+
+# Health check
+@app.route("/", methods=["GET"])
+def index():
+    return "Bot is running.", 200
+
+
+def set_webhook():
+    """Set webhook with Telegram (called on startup if WEBHOOK_URL provided)."""
+    if not WEBHOOK_URL:
+        logger.warning("WEBHOOK_URL not set; webhook will not be configured. Set WEBHOOK_URL environment variable.")
+        return
+    webhook_url = f"{WEBHOOK_URL}/webhook/{TELEGRAM_TOKEN}"
+    # remove any existing webhook then set new
+    try:
+        bot.delete_webhook()
+    except Exception:
+        pass
+    ok = bot.set_webhook(url=webhook_url)
+    if ok:
+        logger.info("Webhook set to %s", webhook_url)
+    else:
+        logger.error("Failed to set webhook to %s", webhook_url)
+
+
+if __name__ == "__main__":
+    # set webhook on startup if WEBHOOK_URL is provided
+    set_webhook()
+    # run Flask development server (not for production). Render will use gunicorn/process defined in Procfile.
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
